@@ -1,0 +1,15 @@
+version: 2
+updates:
+# The base image is a floating tag (latest8.4) passed via ARG, which dependabot
+# can't track; check-base-image.yml handles base updates instead.
+- package-ecosystem: github-actions
+  directory: /
+  schedule:
+    interval: daily
+  open-pull-requests-limit: 10
+  cooldown:
+    default-days: 32 # Slightly over 1 month
+  groups:
+    github-actions-all:
+      patterns:
+      - '*'
