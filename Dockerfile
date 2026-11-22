@@ -64,10 +64,13 @@ RUN set -eux; \
 COPY docker/apache-observium.conf /etc/apache2/sites-available/000-default.conf
 COPY docker/php-observium.ini /usr/local/etc/php/conf.d/observium.ini
 COPY docker/mariadb-client.cnf /etc/mysql/mariadb.conf.d/90-observium-client.cnf
+COPY docker/generate-config.php docker/wait-for-db.php /usr/local/lib/observium-docker/
+COPY --chmod=0755 docker/observium-entrypoint.sh /usr/local/bin/observium-entrypoint
 
 WORKDIR /opt/observium
 EXPOSE 80
 
+ENTRYPOINT ["observium-entrypoint"]
 CMD ["apache2-foreground"]
 
 # Metadata last, so per-build values (date, revision) don't invalidate layer cache.
