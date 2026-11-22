@@ -66,9 +66,13 @@ COPY docker/php-observium.ini /usr/local/etc/php/conf.d/observium.ini
 COPY docker/mariadb-client.cnf /etc/mysql/mariadb.conf.d/90-observium-client.cnf
 COPY docker/generate-config.php docker/wait-for-db.php /usr/local/lib/observium-docker/
 COPY --chmod=0755 docker/observium-entrypoint.sh /usr/local/bin/observium-entrypoint
+COPY --chmod=0755 docker/observium-healthcheck.sh /usr/local/bin/observium-healthcheck
 
 WORKDIR /opt/observium
 EXPOSE 80
+
+HEALTHCHECK --interval=60s --timeout=10s --start-period=10m --start-interval=10s --retries=3 \
+    CMD ["observium-healthcheck"]
 
 ENTRYPOINT ["observium-entrypoint"]
 CMD ["apache2-foreground"]
