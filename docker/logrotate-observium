@@ -1,0 +1,17 @@
+# Rotates Observium's own logs. Intended to be run as www-data from a
+# scheduler (no cron daemon in the image):
+#
+#   logrotate -s /opt/observium/logs/.logrotate.state /etc/logrotate.d/observium
+#
+# copytruncate because the writers (poller/discovery/web) just append and
+# never reopen.
+/opt/observium/logs/*.log {
+    daily
+    rotate 14
+    maxsize 500M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+}
