@@ -1,0 +1,8 @@
+# The MariaDB 11.4+ client refuses to talk to servers without TLS unless told
+# otherwise ("SSL is required, but the server does not support it"). Observium
+# uses the mysql client to load its initial schema on a fresh install, and
+# silently falls back to replaying every incremental update (which logs
+# errors) if that fails. Use TLS when the server offers it, but don't insist
+# on a verifiable certificate - the same behaviour as PHP's mysqli.
+[client]
+ssl-verify-server-cert = off
