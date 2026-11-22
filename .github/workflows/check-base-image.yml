@@ -1,0 +1,117 @@
+name: Check Base Image
+
+# Daily: if the base image's layers no longer match the bottom layers of our
+# published :latest, rebuild the most recent release tag (by tag creation date)
+# and push its full tag set again, including a new dated tag.
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    name: Check for base image updates
+    outputs:
+      rebuild: ${{ steps.compare.outputs.rebuild }}
+      ref: ${{ steps.release.outputs.ref }}
+      version: ${{ steps.tags.outputs.version }}
+      tags: ${{ steps.tags.outputs.tags }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Find latest release tag
+        id: release
+        run: |
+          TAG="$(git for-each-ref --sort=-creatordate --count=1 --format='%(refname:short)' 'refs/tags/v*-r*')"
+          if [ -z "${TAG}" ]; then
+            echo "No release tags yet; nothing to rebuild." | tee -a "${GITHUB_STEP_SUMMARY}"
+          else
+            echo "Latest release tag: \`${TAG}\`" | tee -a "${GITHUB_STEP_SUMMARY}"
+          fi
+          {
+            echo "tag=${TAG}"
+            echo "ref=refs/tags/${TAG}"
+            echo "base=$(git show "${TAG}:Dockerfile" 2>/dev/null | sed -n 's/^ARG BASE_IMAGE=//p')"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Set up Docker Buildx
+        if: steps.release.outputs.tag != ''
+        uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Login to registry.shanemcc.net
+        if: steps.release.outputs.tag != ''
+        uses: docker/login-action@v4.6.0
+        with:
+          registry: registry.shanemcc.net
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+
+      - name: Compare layers
+        id: compare
+        if: steps.release.outputs.tag != ''
+        env:
+          BASE: ${{ steps.release.outputs.base }}
+          OURS: registry.shanemcc.net/public/observium-docker:latest
+        run: |
+          set -euo pipefail
+
+          # Layer digests of an image, resolving a manifest list to linux/amd64.
+          layers() {
+            local image="$1" raw digest
+            raw="$(docker buildx imagetools inspect --raw "${image}")" || return 1
+            if echo "${raw}" | jq -e '.manifests' > /dev/null 2>&1; then
+              digest="$(echo "${raw}" | jq -r '.manifests[] | select(.platform.architecture == "amd64" and .platform.os == "linux") | .digest')"
+              raw="$(docker buildx imagetools inspect --raw "${image%:*}@${digest}")" || return 1
+            fi
+            echo "${raw}" | jq -c '[.layers[].digest]'
+          }
+
+          if [ -z "${BASE}" ]; then
+            echo "::error::could not find ARG BASE_IMAGE in the release's Dockerfile"
+            exit 1
+          fi
+
+          BASE_LAYERS="$(layers "${BASE}")"
+          if [ -z "${BASE_LAYERS}" ] || [ "${BASE_LAYERS}" = "[]" ]; then
+            echo "::error::failed to inspect ${BASE}"
+            exit 1
+          fi
+          COUNT="$(echo "${BASE_LAYERS}" | jq 'length')"
+
+          OUR_LAYERS="$(layers "${OURS}" 2>/dev/null | jq -c ".[:${COUNT}]" || true)"
+          OUR_LAYERS="${OUR_LAYERS:-[]}"
+
+          if [ "${BASE_LAYERS}" = "${OUR_LAYERS}" ]; then
+            echo "Base image \`${BASE}\` unchanged." | tee -a "${GITHUB_STEP_SUMMARY}"
+            echo "rebuild=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "Base image \`${BASE}\` changed (or \`${OURS}\` missing); rebuilding." | tee -a "${GITHUB_STEP_SUMMARY}"
+            echo "rebuild=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Work out image tags
+        id: tags
+        if: steps.compare.outputs.rebuild == 'true'
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: '"${GITHUB_WORKSPACE}/.github/release-tags.sh" "${TAG}"'
+
+  rebuild:
+    needs: check
+    if: needs.check.outputs.rebuild == 'true'
+    uses: ./.github/workflows/build-and-push.yml
+    with:
+      ref: ${{ needs.check.outputs.ref }}
+      tags: ${{ needs.check.outputs.tags }}
+      version: ${{ needs.check.outputs.version }}
+    secrets: inherit
