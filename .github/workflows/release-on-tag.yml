@@ -39,8 +39,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7.0.1
 
+      # Fails on the first release (no previous tag to compare against), so
+      # don't let that block the image build.
       - name: Generate CHANGELOG
         id: changelog
+        continue-on-error: true
         uses: requarks/changelog-action@v1
         with:
           token: ${{ github.token }}
@@ -52,7 +55,7 @@ jobs:
         uses: ncipollo/release-action@v1
         with:
           name: ${{ github.ref_name }}
-          body: ${{ steps.changelog.outputs.changes }}
+          body: ${{ steps.changelog.outputs.changes || format('Observium {0}', github.ref_name) }}
           token: ${{ github.token }}
           makeLatest: true
           skipIfReleaseExists: true
