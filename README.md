@@ -11,7 +11,7 @@ The image runs Apache with mod_php serving Observium. It doesn't run cron. You
 schedule the poller, discovery and housekeeping jobs from outside the
 container, for example with
 [deck-chores](https://github.com/funkyfuture/deck-chores) `docker exec`
-jobs. The same image can also run as an `rrdcached` sidecar.
+jobs. For rrdcached, use a separate rrdcached image (see below).
 
 ## Images and tags
 
@@ -51,7 +51,7 @@ Each image carries OCI labels:
 | Config | `/opt/observium/config.php`. Bind-mount it read-only, or let the entrypoint generate one from env (see below). |
 | Default command | `apache2-foreground` |
 | Healthcheck | `curl http://127.0.0.1/` when running the web server. Reports healthy for any other command. |
-| Binaries | `fping`/`fping6`, `snmp*`, `rrdtool`, `rrdcached`, `mtr`, `whois`, `ipmitool`, `dot` (graphviz), `convert` (imagemagick), `mysql` (MariaDB client), `logrotate`, `python3` + `pymysql` |
+| Binaries | `fping`/`fping6`, `snmp*`, `rrdtool`, `mtr`, `whois`, `ipmitool`, `dot` (graphviz), `convert` (imagemagick), `mysql` (MariaDB client), `logrotate`, `python3` + `pymysql` |
 | PHP | 8.4 with `snmp`, `gmp`, `sockets`, `pcntl`, `apcu` and `opcache`. `mysqli`, `gd`, `bcmath`, `mbstring`, `curl` and the rest come from the base. |
 
 ### Entrypoint behaviour
@@ -68,7 +68,7 @@ When the command is `apache2-foreground` (the default), the entrypoint:
 4. Runs `exec apache2-foreground`.
 
 The entrypoint `exec`s any other command directly, without waiting for the DB
-or upgrading. This covers `rrdcached ...`, `bash`, `php ...` and so on. If no
+or upgrading. This covers `bash`, `php ...` and so on. If no
 config is mounted and `OBSERVIUM_DB_HOST` is set, it still generates a
 `config.php` first.
 
@@ -90,7 +90,7 @@ Every `OBSERVIUM_DB_*` connection variable also has a `_FILE` form (e.g.
 `OBSERVIUM_DB_PASSWORD_FILE=/run/secrets/db_password`).
 
 The env-generated config only sets the DB connection, and the entrypoint
-regenerates it on every start. For anything else (`rrdcached`, SNMP
+regenerates it on every start. For anything else (SNMP
 communities, auth, mail, ...), mount your own `config.php`. The entrypoint
 never modifies a mounted config.
 
@@ -103,12 +103,10 @@ Use bind mounts. The image doesn't declare any `VOLUME`s.
 | `/opt/observium/config.php` | readable by uid 33 | Mount read-only |
 | `/opt/observium/rrd` | `33:33` | RRD files |
 | `/opt/observium/logs` | `33:33` | `observium.log` and friends; see logrotate below |
-| `/run/rrdcached` | `33:33` | rrdcached socket dir. Only needed with the sidecar; share it between both containers. |
-| `/var/lib/rrdcached/journal` | `33:33` | rrdcached journal (sidecar only) |
 
 ```sh
-mkdir -p /srv/observium/{rrd,logs,rrdcached,rrdcached-journal,db}
-chown 33:33 /srv/observium/{rrd,logs,rrdcached,rrdcached-journal}
+mkdir -p /srv/observium/{rrd,logs,rrdcached-journal,db}
+chown 33:33 /srv/observium/{rrd,logs,rrdcached-journal}
 ```
 
 ## Example compose
@@ -132,21 +130,19 @@ services:
       retries: 30
 
   rrdcached:
-    image: ghcr.io/shanemcc/observium-docker:latest
+    image: crazymax/rrdcached:latest
     restart: unless-stopped
-    user: www-data
-    # The image's STOPSIGNAL is SIGWINCH (Apache graceful stop), which
-    # rrdcached ignores.
-    stop_signal: SIGTERM
+    environment:
+      PUID: "33"
+      PGID: "33"
+      WRITE_TIMEOUT: "1800"
+      WRITE_JITTER: "1800"
+      FLUSH_DEAD_DATA_INTERVAL: "3600"
+    # It flushes everything to disk on shutdown (-F), so give it time.
     stop_grace_period: 2m
-    command: >-
-      rrdcached -g -m 0666 -l unix:/run/rrdcached/rrdcached.sock
-      -w 1800 -z 1800 -f 3600 -j /var/lib/rrdcached/journal
     volumes:
-      # Same paths as in the web container: Observium sends absolute filenames.
-      - /srv/observium/rrd:/opt/observium/rrd
-      - /srv/observium/rrdcached:/run/rrdcached
-      - /srv/observium/rrdcached-journal:/var/lib/rrdcached/journal
+      - /srv/observium/rrd:/data/db
+      - /srv/observium/rrdcached-journal:/data/journal
 
   observium:
     image: ghcr.io/shanemcc/observium-docker:latest
@@ -164,7 +160,6 @@ services:
       - /srv/observium/config.php:/opt/observium/config.php:ro
       - /srv/observium/rrd:/opt/observium/rrd
       - /srv/observium/logs:/opt/observium/logs
-      - /srv/observium/rrdcached:/run/rrdcached
     labels:
       # deck-chores cron fields are reversed compared to crontab:
       #   [year month day week day_of_week] hour minute second
@@ -206,7 +201,7 @@ $config['db_name'] = 'observium';
 $config['db_user'] = 'observium';
 $config['db_pass'] = 'change-me';
 
-$config['rrdcached'] = 'unix:/run/rrdcached/rrdcached.sock';
+$config['rrdcached'] = 'rrdcached:42217';
 
 $config['snmp']['community'] = ['public'];
 ```
@@ -249,32 +244,20 @@ past 500M). It keeps 14 compressed copies and uses `copytruncate`. It's
 written to run as `www-data` with the state file kept in the logs dir, so it
 needs no root and no cron daemon. Run the command above from your scheduler.
 
-## rrdcached sidecar
+## rrdcached
 
-Run the same image with an `rrdcached` command as `www-data` (see the compose
-example) and set `$config['rrdcached'] = 'unix:/run/rrdcached/rrdcached.sock';`.
-Some details:
+The image doesn't include rrdcached. Run a separate rrdcached image (the
+example uses [crazymax/rrdcached](https://github.com/crazy-max/docker-rrdcached))
+and point Observium at it over TCP with `$config['rrdcached'] = 'host:port';`.
+Observium then sends RRD paths relative to `rrd_dir`, so the daemon's base dir
+(`/data/db` in that image) must be the same RRD directory the web container
+mounts at `/opt/observium/rrd`. Keep that mount in the web container too:
+some housekeeping and anything reading RRDs directly still uses it.
 
-- **Paths must be identical** in both containers. Observium passes absolute
-  RRD filenames to the daemon, so mount the RRD dir at `/opt/observium/rrd`
-  in the sidecar too.
-- **PID file.** Debian's `rrdcached` writes `/var/run/rrdcached.pid` by
-  default, which `www-data` can't create. The image puts a small wrapper at
-  `/usr/local/bin/rrdcached` that adds `-p /tmp/rrdcached.pid` unless you pass
-  `-p` yourself, so the usual command line works unchanged.
-- **`-m` applies to the sockets after it.** Put `-m 0666` before `-l` if you
-  want it to take effect. Without it the socket is `0755` owned by `www-data`.
-  That's fine here, because everything that connects (Apache, the jobs) is
-  also uid 33.
-- **Stopping.** Use `stop_signal: SIGTERM`. The image's default STOPSIGNAL is
-  Apache's `SIGWINCH`, which rrdcached ignores, so Docker would SIGKILL it
-  after the grace period. With `-j` and without `-F`, rrdcached doesn't write
-  everything out to the RRD files on shutdown. It relies on replaying the
-  journal at next start, so keep the journal on a bind mount. Add `-F` (and
-  allow a longer `stop_grace_period`) if the RRD files themselves must be
-  current after a stop, e.g. before copying them elsewhere.
-- rrdcached logs to syslog, which doesn't exist in the container, so the
-  sidecar is quiet.
+In this "remote" mode Observium skips a few operations that need direct file
+access: renaming RRDs when a device or port is renamed, adding RRAs to
+existing files, and deleting a port's RRDs when the port is deleted. Do those
+by hand if you need them.
 
 ## fping, mtr and NET_RAW
 

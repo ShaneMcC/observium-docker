@@ -8,7 +8,7 @@
 #      unless OBSERVIUM_DB_UPGRADE=0
 #   4. exec apache2-foreground
 #
-# Any other command (rrdcached, bash, a one-off php script, ...) is exec'd
+# Any other command (bash, a one-off php script, ...) is exec'd
 # directly with no waiting or upgrading. A config.php is still generated for it
 # if none is mounted and OBSERVIUM_DB_HOST (or _FILE) is set.
 set -euo pipefail

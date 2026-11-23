@@ -1,6 +1,6 @@
 #!/bin/sh
 # Docker HEALTHCHECK. Only the web role is checked: if the container was
-# started with another command (rrdcached sidecar, a shell, ...) it reports
+# started with another command (a shell, a one-off script, ...) it reports
 # healthy. While the entrypoint is still waiting for the DB / upgrading the
 # schema, PID 1's command line contains "apache2-foreground", so the check runs
 # (and fails) as it should.

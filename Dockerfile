@@ -26,7 +26,6 @@ RUN set -eux; \
         mtr-tiny \
         python3 \
         python3-pymysql \
-        rrdcached \
         rrdtool \
         snmp \
         tzdata \
@@ -45,16 +44,12 @@ RUN set -eux; \
     # container's capability set (docker grants it by default).
     setcap cap_net_raw+ep /usr/bin/fping; \
     setcap cap_net_raw+ep /usr/bin/mtr-packet; \
-    # rrdcached sidecar mode runs as www-data.
-    mkdir -p /run/rrdcached /var/lib/rrdcached/journal; \
-    chown www-data:www-data /run/rrdcached /var/lib/rrdcached /var/lib/rrdcached/journal; \
     # Sanity checks: fail the build rather than ship something broken.
     for ext in apcu bcmath curl gd gmp mbstring mysqli pcntl snmp sockets 'Zend OPcache'; do \
         php -m | grep -qix "${ext}"; \
     done; \
     getcap /usr/bin/fping | grep -q cap_net_raw; \
     rrdtool --version >/dev/null; \
-    rrdcached -h 2>&1 | grep -q Usage; \
     python3 -c 'import pymysql'
 
 RUN set -eux; \
@@ -71,7 +66,6 @@ COPY docker/mariadb-client.cnf /etc/mysql/mariadb.conf.d/90-observium-client.cnf
 COPY docker/generate-config.php docker/wait-for-db.php /usr/local/lib/observium-docker/
 COPY --chmod=0755 docker/observium-entrypoint.sh /usr/local/bin/observium-entrypoint
 COPY --chmod=0755 docker/observium-healthcheck.sh /usr/local/bin/observium-healthcheck
-COPY --chmod=0755 docker/rrdcached-wrapper.sh /usr/local/bin/rrdcached
 
 WORKDIR /opt/observium
 EXPOSE 80
